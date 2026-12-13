@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>QvaAlerta</title>
+<meta name="claude:search" content="QvaAlerta es un prototipo de radar de ofertas P2P: creas alertas con la tasa que quieres y la página te avisa cuando aparece una oferta que coincide. El plan gratis avisa con retraso y el premium avisa al instante. Se parece a las alertas de precio de Binance o Wallapop. Usa datos simulados.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&display=swap">
+<style>
+:root{--bg:#e8eff3;--card:#fff;--ink:#0d2230;--mute:#587080;--line:#cddae2;--acc:#5b4bff;--accink:#fff;--hit:#c77a00;--hitbg:#fff3d6;--box:border-box;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1b26;--card:#16293a;--ink:#e6f0f6;--mute:#8fa8b8;--line:#2a4256;--acc:#8a7dff;--accink:#0d1b26;--hit:#ffc65a;--hitbg:#3a2f12}}
+:root[data-theme="dark"]{--bg:#0d1b26;--card:#16293a;--ink:#e6f0f6;--mute:#8fa8b8;--line:#2a4256;--acc:#8a7dff;--accink:#0d1b26;--hit:#ffc65a;--hitbg:#3a2f12}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:16px}
+main{max-width:480px;margin:0 auto}
+h1,h2{font-family:"Bricolage Grotesque",system-ui,sans-serif;margin:0}
+h1{font-size:2rem;line-height:1.1;display:flex;align-items:center;gap:10px}
+h2{font-size:1.1rem;margin-bottom:10px}
+.sub{color:var(--mute);margin:4px 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.row{display:flex;gap:8px;margin-bottom:8px}
+input,select{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:10px;padding:10px;width:100%;min-width:0}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 14px;background:var(--acc);color:var(--accink);cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+li:last-child{border-bottom:0}
+.m{color:var(--mute);font-size:.85rem}
+.hit{background:var(--hitbg);border-radius:10px;padding:10px;margin-bottom:8px;display:block;border:0}
+.hit b{color:var(--hit)}
+.stats{display:flex;gap:8px;margin-bottom:14px}
+.stat{flex:1;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px}
+.stat b{display:block;font:700 1.5rem "Bricolage Grotesque",system-ui,sans-serif}
+.lost b{color:var(--hit)}
+.badge{font-size:.8rem;padding:2px 10px;border-radius:99px;background:var(--acc);color:var(--accink)}
+.sim{font-size:.8rem;color:var(--mute);margin:0 0 12px}
+.empty{color:var(--mute);margin:0}
+dialog{border:0;border-radius:14px;padding:20px;max-width:420px;width:calc(100% - 32px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0008}
+dialog p{margin:0 0 10px}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+@media (prefers-reduced-motion:no-preference){.ring{animation:p 2.4s ease-out infinite}@keyframes p{0%{r:4;opacity:.9}100%{r:15;opacity:0}}}
+</style>
+</head>
+<body>
+<main>
+<h1><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="15" fill="none" stroke="var(--acc)" stroke-width="2"/><circle cx="17" cy="17" r="8" fill="none" stroke="var(--acc)" stroke-width="2" opacity=".6"/><circle class="ring" cx="17" cy="17" r="4" fill="none" stroke="var(--hit)" stroke-width="2"/><circle cx="17" cy="17" r="3" fill="var(--hit)"/></svg>QvaAlerta <span class="badge" id="pb" hidden>Premium</span></h1>
+<p class="sub">Te avisa cuando aparece la oferta P2P que esperabas.</p>
+<p class="sim">Demo con ofertas simuladas. En la versión real se leen del mercado P2P de QvaPay.</p>
+
+<div class="stats">
+<div class="stat">Ofertas vistas<b id="seen">0</b></div>
+<div class="stat">Coincidencias<b id="hits">0</b></div>
+<div class="stat lost" id="lostbox">Perdidas por el retraso<b id="lost">0</b></div>
+</div>
+
+<section class="card" aria-label="Nueva alerta">
+<h2>Nueva alerta</h2>
+<div class="row"><select id="coin" aria-label="Moneda"><option>USDT</option><option>BTC</option><option>ETH</option></select>
+<select id="mode" aria-label="Tipo"><option value="sell">Quiero vender</option><option value="buy">Quiero comprar</option></select></div>
+<div class="row"><input id="rate" type="number" inputmode="decimal" min="0" step="any" placeholder="Tasa objetivo" aria-label="Tasa objetivo"><button id="add">Crear alerta</button></div>
+<p class="m" id="lim" style="margin:0"></p>
+</section>
+
+<section class="card" aria-label="Mis alertas">
+<h2>Mis alertas</h2>
+<ul id="al"></ul>
+</section>
+
+<section class="card" aria-label="Avisos">
+<h2>Avisos</h2>
+<div id="log"><p class="empty">Cuando una oferta coincida, aparece aquí.</p></div>
+</section>
+
+<section class="card" id="pc" aria-label="Premium">
+<h2>Premium: $3 al mes</h2>
+<p class="m" style="margin-top:0">Alertas ilimitadas, aviso al instante y resumen diario de la mejor tasa. En el plan gratis los avisos llegan con 10 minutos de retraso.</p>
+<button id="prem">Activar premium</button>
+</section>
+</main>
+
+<dialog id="dlg">
+<h2>Pagar premium con QvaPay</h2>
+<p>En la versión real, tu servidor crea una factura de $3 en QvaPay y la página muestra su enlace de pago. Cuando se paga, QvaPay avisa a tu servidor por webhook y recién ahí se activa el premium.</p>
+<p class="m">Las credenciales de la app viven solo en tu servidor.</p>
+<div class="btns"><button id="sim">Simular pago confirmado</button><button class="ghost" id="cl">Cerrar</button></div>
+</dialog>
+
+<script>
+const FREE=1,BASE={USDT:500,BTC:90000,ETH:3000};
+let S={alerts:[],premium:false,seen:0,hits:0,lost:0,log:[]};
+try{const r=localStorage.getItem("qvaalerta");if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const save=()=>{try{localStorage.setItem("qvaalerta",JSON.stringify(S))}catch(e){}};
+
+function render(){
+  $("pb").hidden=!S.premium;
+  $("pc").hidden=S.premium;
+  $("lostbox").hidden=S.premium;
+  $("seen").textContent=S.seen;$("hits").textContent=S.hits;$("lost").textContent=S.lost;
+  $("lim").textContent=S.premium?"Alertas ilimitadas.":"Plan gratis: "+FREE+" alerta.";
+  $("al").innerHTML=S.alerts.length?S.alerts.map((a,i)=>'<li><span>'+(a.mode==="sell"?"Vender ":"Comprar ")+a.coin+'<br><span class="m">'+(a.mode==="sell"?"desde ":"hasta ")+a.rate+'</span></span><button class="ghost" data-d="'+i+'" aria-label="Quitar alerta">Quitar</button></li>').join(""):'<li><p class="empty">Aún no tienes alertas.</p></li>';
+  $("log").innerHTML=S.log.length?S.log.map(l=>'<div class="hit"><b>'+esc(l.coin)+' a '+l.rate+'</b> (tu alerta: '+(l.mode==="sell"?"desde ":"hasta ")+l.target+')<br><span class="m">'+(l.late?"Llegó 10 min tarde: ya pudo tomarla otra persona":"Aviso al instante")+'</span></div>').join(""):'<p class="empty">Cuando una oferta coincida, aparece aquí.</p>';
+  save();
+}
+
+function tick(){
+  const coins=Object.keys(BASE),coin=coins[Math.floor(Math.random()*coins.length)];
+  const rate=+(BASE[coin]*(1+(Math.random()-.5)*0.08)).toFixed(coin==="USDT"?1:0);
+  S.seen++;
+  S.alerts.forEach(a=>{
+    if(a.coin!==coin)return;
+    const ok=a.mode==="sell"?rate>=a.rate:rate<=a.rate;
+    if(!ok)return;
+    S.hits++;
+    if(!S.premium)S.lost++;
+    S.log.unshift({coin,rate,mode:a.mode,target:a.rate,late:!S.premium});
+    S.log=S.log.slice(0,12);
+  });
+  render();
+}
+
+$("add").onclick=()=>{
+  const r=parseFloat($("rate").value);
+  if(!(r>0))return;
+  if(!S.premium&&S.alerts.length>=FREE){$("dlg").showModal();return}
+  S.alerts.push({coin:$("coin").value,mode:$("mode").value,rate:r});
+  $("rate").value="";render();
+};
+$("al").onclick=e=>{const d=e.target.dataset.d;if(d!==undefined){S.alerts.splice(+d,1);render()}};
+$("prem").onclick=()=>$("dlg").showModal();
+$("cl").onclick=()=>$("dlg").close();
+$("sim").onclick=()=>{S.premium=true;$("dlg").close();render()};
+render();
+setInterval(tick,2500);
+</script>
+</body>
+</html>
