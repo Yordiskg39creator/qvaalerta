@@ -51,6 +51,8 @@ dialog p{margin:0 0 10px}
 <p class="sub">Te avisa cuando aparece la oferta P2P que esperabas.</p>
 <p class="sim">Demo con ofertas simuladas. En la versión real se leen del mercado P2P de QvaPay.</p>
 
+<p class="sub" id="who" style="margin-top:0"></p>
+<button id="login" hidden style="margin-bottom:14px">Entrar con QvaPay</button>
 <div class="stats">
 <div class="stat">Ofertas vistas<b id="seen">0</b></div>
 <div class="stat">Coincidencias<b id="hits">0</b></div>
@@ -83,10 +85,9 @@ dialog p{margin:0 0 10px}
 </main>
 
 <dialog id="dlg">
-<h2>Pagar premium con QvaPay</h2>
-<p>En la versión real, tu servidor crea una factura de $3 en QvaPay y la página muestra su enlace de pago. Cuando se paga, QvaPay avisa a tu servidor por webhook y recién ahí se activa el premium.</p>
-<p class="m">Las credenciales de la app viven solo en tu servidor.</p>
-<div class="btns"><button id="sim">Simular pago confirmado</button><button class="ghost" id="cl">Cerrar</button></div>
+<h2>Premium</h2>
+<p id="dm"></p>
+<div class="btns"><button id="go">Pagar $3 con QvaPay</button><button class="ghost" id="cl">Cerrar</button></div>
 </dialog>
 
 <script>
@@ -127,14 +128,49 @@ function tick(){
 $("add").onclick=()=>{
   const r=parseFloat($("rate").value);
   if(!(r>0))return;
-  if(!S.premium&&S.alerts.length>=FREE){$("dlg").showModal();return}
+  if(!S.premium&&S.alerts.length>=FREE){openPay();return}
   S.alerts.push({coin:$("coin").value,mode:$("mode").value,rate:r});
   $("rate").value="";render();
 };
 $("al").onclick=e=>{const d=e.target.dataset.d;if(d!==undefined){S.alerts.splice(+d,1);render()}};
-$("prem").onclick=()=>$("dlg").showModal();
-$("cl").onclick=()=>$("dlg").close();
-$("sim").onclick=()=>{S.premium=true;$("dlg").close();render()};
+const Q=window.QvaPay;let TOKEN=null;S.premium=false;
+const api=(p,o)=>fetch(p,Object.assign({},o,{headers:TOKEN?{Authorization:"Bearer "+TOKEN}:{}})).then(r=>r.json().then(j=>{if(!r.ok)throw new Error(j.error||"Error");return j}));
+const dlg=$("dlg"),say=t=>{$("dm").textContent=t;if(!dlg.open)dlg.showModal()};
+function setMe(m){S.premium=!!m.premium;$("who").textContent=m.username?"Hola, @"+m.username:"";$("login").hidden=true;render()}
+function openPay(){$("go").hidden=!Q;say("Premium: $3 al mes. Alertas ilimitadas y aviso al instante."+(Q?"":" Ábrela desde la app de QvaPay para pagar."))}
+async function login(){
+  if(!Q){say("Abre esta página desde la app de QvaPay.");return false}
+  try{
+    const r=await Q.auth.requestLogin({scopes:["profile"]});
+    const j=await fetch("/api/login",{method:"POST",body:r.init_data}).then(x=>x.json());
+    if(!j.token)throw new Error(j.error||"Login inválido");
+    TOKEN=j.token;setMe(j);return true;
+  }catch(e){
+    $("go").hidden=true;
+    say(e.code==="USER_CANCELLED"?"Cancelaste el acceso.":e.code==="NOT_ALLOWED"?"Necesitas tener tu identidad verificada (KYC) en QvaPay.":"No se pudo entrar: "+e.message);
+    return false;
+  }
+}
+async function pay(){
+  $("go").disabled=true;
+  try{
+    if(!TOKEN&&!(await login()))return;
+    $("go").hidden=false;
+    const o=await api("/api/orders",{method:"POST"});
+    await Q.payments.payInvoice(o.invoice_uuid);
+    say("Pago enviado. Confirmando con QvaPay…");
+    for(let i=0;i<20;i++){
+      await new Promise(r=>setTimeout(r,2000));
+      const m=await api("/api/me");
+      if(m.premium){setMe(m);$("go").hidden=true;say("¡Premium activado!");return}
+    }
+    say("Aún no llega la confirmación. Vuelve a abrir la mini-app en un momento.");
+  }catch(e){
+    say(e.code==="NOT_ALLOWED"||e.code==="PREVIEW_NO_PAYMENTS"?"Los cobros se activan cuando QvaPay publique la mini-app (o con el Modo prueba en el simulador).":"No se completó el pago"+(e.code?" ("+e.code+")":"")+".");
+  }finally{$("go").disabled=false}
+}
+$("login").onclick=login;$("go").onclick=pay;$("prem").onclick=openPay;$("cl").onclick=()=>dlg.close();
+if(Q){try{Q.ready();if(Q.ui&&Q.ui.header)Q.ui.header.set({subtitle:"Alertas P2P"})}catch(e){}$("login").hidden=false}
 render();
 setInterval(tick,2500);
 </script>
