@@ -1,64 +1,83 @@
-// QvaAlerta: web + cobro premium con QvaPay. Node 18+, sin dependencias.
-// Arranca aunque aún no tengas credenciales (así consigues primero la URL pública).
-const http = require("http");
-const fs = require("fs");
-const {
-  QVAPAY_APP_ID, QVAPAY_APP_SECRET, TG_TOKEN,
-  QVAPAY_BASE = "https://api.qvapay.com",
-  QVAPAY_INVOICE_PATH,   // VERIFICAR en la doc "Crear Factura" de QvaPay
-  QVAPAY_TX_PATH,        // VERIFICAR: ruta para consultar una transacción (se le añade el id)
-  PORT = 3000,
-} = process.env;
+// QvaAlerta: mini-app de QvaPay (login + cobro del premium). Node 18+, sin dependencias.
+// Variables: QVAPAY_APP_ID, QVAPAY_APP_SECRET (solo aquí, nunca en el frontend). Opcional: TG_TOKEN.
+const http = require("http"), fs = require("fs"), crypto = require("crypto");
+const { QVAPAY_APP_ID: APP_ID, QVAPAY_APP_SECRET: APP_SECRET, TG_TOKEN, PORT = 3000 } = process.env;
 const PRICE = 3, DAYS = 30, DB = "premium.json";
-let db = { premium: {}, pending: {} };
-try { db = JSON.parse(fs.readFileSync(DB, "utf8")); } catch {}
+let db = { premium: {}, pending: {}, users: {} };
+try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB, "utf8"))); } catch {}
 const save = () => { try { fs.writeFileSync(DB, JSON.stringify(db)); } catch (e) { console.error(e.message); } };
+const hmac = (k, m) => crypto.createHmac("sha256", k).update(m);
+const same = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
+// Identidad: verificación de init_data según la documentación de QvaPay (Identidad del usuario)
+function verifyInitData(initData, maxAge = 86400) {
+  const p = new URLSearchParams(initData), hash = p.get("hash") || ""; p.delete("hash");
+  const check = [...p.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join("\n");
+  const key = hmac("QvaPayMiniApp", APP_SECRET).digest();
+  const a = Buffer.from(hmac(key, check).digest("hex"), "hex"), b = Buffer.from(hash, "hex");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) throw new Error("Firma inválida");
+  if (Date.now() / 1000 - Number(p.get("auth_date")) > maxAge) throw new Error("init_data caducado");
+  if (p.get("app_uuid") !== APP_ID) throw new Error("init_data de otra App");
+  return JSON.parse(p.get("user"));
+}
+// Sesión propia: token firmado con el secret (uuid.expira.firma)
+const mkToken = (uuid) => { const p = uuid + "." + (Date.now() + 7 * 864e5); return p + "." + hmac(APP_SECRET, p).digest("hex"); };
+const readToken = (req) => {
+  const t = (req.headers.authorization || "").slice(7).split(".");
+  if (t.length !== 3 || !same(hmac(APP_SECRET, t[0] + "." + t[1]).digest("hex"), t[2]) || Number(t[1]) < Date.now()) return null;
+  return t[0];
+};
+const status = (uuid) => ({ uuid, username: db.users[uuid], premium: (db.premium[uuid] || 0) > Date.now(), until: db.premium[uuid] || 0 });
+
+const raw = (req) => new Promise((ok, no) => { let s = ""; req.on("data", (c) => { s += c; if (s.length > 1e5) { req.destroy(); no(new Error("grande")); } }); req.on("end", () => ok(s)); });
+const out = (res, code, o) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
 const page = (t, p) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t}</title><body style="font:18px system-ui;max-width:420px;margin:15vh auto;padding:0 20px;text-align:center"><h1>${t}</h1><p>${p}</p><p><a href="/">Volver a QvaAlerta</a></p>`;
-const html = (res, body, code = 200) => { res.writeHead(code, { "Content-Type": "text/html; charset=utf-8" }); res.end(body); };
-const json = (res, code, o) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
-const body = (req) => new Promise((ok, no) => { let s = ""; req.on("data", (c) => { s += c; if (s.length > 1e5) req.destroy(); }); req.on("end", () => { try { ok(JSON.parse(s || "{}")); } catch (e) { no(e); } }); });
-
-const qva = (path, opts = {}) => fetch(QVAPAY_BASE + path, { ...opts, headers: { "Content-Type": "application/json", "app-id": QVAPAY_APP_ID, "app-secret": QVAPAY_APP_SECRET } })
-  .then(async (r) => { const b = await r.json().catch(() => ({})); if (!r.ok) throw new Error(b.code || b.error || "QvaPay " + r.status); return b.data ?? b; });
-const ready = () => QVAPAY_APP_ID && QVAPAY_APP_SECRET && QVAPAY_INVOICE_PATH && QVAPAY_TX_PATH;
+const html = (res, b, c = 200) => { res.writeHead(c, { "Content-Type": "text/html; charset=utf-8" }); res.end(b); };
 
 http.createServer(async (req, res) => {
   try {
-    const u = new URL(req.url, "http://x");
-    if (req.method === "GET" && u.pathname === "/") return html(res, fs.readFileSync("index.html", "utf8"));
-    if (req.method === "GET" && u.pathname === "/gracias") return html(res, page("Pago recibido", "Estamos confirmando tu pago con QvaPay. Tu premium se activa en unos segundos."));
-    if (req.method === "GET" && u.pathname === "/cancelado") return html(res, page("Pago cancelado", "No se cobró nada. Puedes intentarlo de nuevo cuando quieras."));
-    if (req.method === "GET" && u.pathname === "/health") return json(res, 200, { ok: true, cobros: !!ready() });
+    const path = new URL(req.url, "http://x").pathname;
+    if (req.method === "GET" && path === "/") return html(res, fs.readFileSync("index.html", "utf8"));
+    if (req.method === "GET" && path === "/gracias") return html(res, page("Pago recibido", "Estamos confirmando tu pago con QvaPay."));
+    if (req.method === "GET" && path === "/cancelado") return html(res, page("Pago cancelado", "No se cobró nada."));
+    if (req.method === "GET" && path === "/health") return out(res, 200, { ok: true, cobros: !!(APP_ID && APP_SECRET) });
+    if (req.method === "GET" && path === "/icon.png") { res.writeHead(200, { "Content-Type": "image/png" }); return res.end(fs.readFileSync("icon.png")); }
+    if (!APP_ID || !APP_SECRET) return out(res, 503, { error: "Servidor sin credenciales" });
 
-    if (req.method === "POST" && u.pathname === "/premium/checkout") {
-      if (!ready()) return json(res, 503, { error: "Cobros sin configurar" });
-      const { userId } = await body(req);
-      if (!userId) return json(res, 400, { error: "Falta userId" });
-      const remoteId = `prem-${userId}-${Date.now()}`;
-      const inv = await qva(QVAPAY_INVOICE_PATH, { method: "POST", body: JSON.stringify({ amount: PRICE, description: "QvaAlerta Premium (1 mes)", remote_id: remoteId }) }); // VERIFICAR campos
-      db.pending[remoteId] = { userId, txId: inv.uuid || inv.id }; save();
-      return json(res, 200, { payUrl: inv.url || inv.payment_url }); // VERIFICAR campo del enlace
+    if (req.method === "POST" && path === "/api/login") {
+      let user; try { user = verifyInitData(await raw(req)); } catch { return out(res, 401, { error: "Firma inválida" }); }
+      db.users[user.uuid] = user.username || "usuario"; save();
+      return out(res, 200, Object.assign({ token: mkToken(user.uuid) }, status(user.uuid)));
     }
-
-    if (req.method === "POST" && u.pathname === "/qvapay/webhook") {
-      const b = await body(req);
-      const p = db.pending[b.remote_id || b.data?.remote_id];
-      if (!p || !ready()) return json(res, 200, { ok: true });
-      const tx = await qva(QVAPAY_TX_PATH + p.txId);     // no confiamos en el aviso: consultamos el estado real
-      if (["paid", "completed"].includes(String(tx.status).toLowerCase()) && Number(tx.amount) >= PRICE) { // VERIFICAR estados
-        db.premium[p.userId] = Math.max(Date.now(), db.premium[p.userId] || 0) + DAYS * 864e5;
-        delete db.pending[b.remote_id || b.data?.remote_id]; save();
+    if (req.method === "GET" && path === "/api/me") {
+      const uuid = readToken(req); if (!uuid) return out(res, 401, { error: "Sesión inválida" });
+      return out(res, 200, status(uuid));
+    }
+    if (req.method === "POST" && path === "/api/orders") {
+      const uuid = readToken(req); if (!uuid) return out(res, 401, { error: "Sesión inválida" });
+      const remote_id = `prem-${uuid}-${Date.now()}`;
+      const r = await fetch("https://api.qvapay.com/v2/create_invoice", {
+        method: "POST", headers: { "Content-Type": "application/json", "app-id": APP_ID, "app-secret": APP_SECRET },
+        body: JSON.stringify({ amount: PRICE, description: "QvaAlerta Premium (30 días)", remote_id }),
+      });
+      const inv = await r.json().catch(() => ({}));
+      if (!r.ok || !inv.transaction_uuid) { console.error("create_invoice", r.status, JSON.stringify(inv).slice(0, 200)); return out(res, 502, { error: "No se pudo crear la factura" }); }
+      db.pending[remote_id] = { uuid }; save();
+      return out(res, 200, { invoice_uuid: inv.transaction_uuid });
+    }
+    if (req.method === "POST" && path === "/qvapay/webhook") {   // única fuente de verdad del pago
+      const body = await raw(req);
+      if (!same("sha256=" + hmac(APP_SECRET, body).digest("hex"), req.headers["x-qvapay-signature"] || "")) return out(res, 401, { error: "Firma inválida" });
+      let ev = {}; try { ev = JSON.parse(body); } catch {}
+      const p = db.pending[ev.remote_id];
+      if (ev.status === "paid" && p) {
+        db.premium[p.uuid] = Math.max(Date.now(), db.premium[p.uuid] || 0) + DAYS * 864e5;
+        delete db.pending[ev.remote_id]; save();
       }
-      return json(res, 200, { ok: true });
+      return out(res, 200, { ok: true });
     }
-
-    if (req.method === "GET" && u.pathname === "/premium/status") {
-      const until = db.premium[u.searchParams.get("userId")] || 0;
-      return json(res, 200, { premium: until > Date.now(), until });
-    }
-    html(res, page("No encontrado", "Esa página no existe."), 404);
-  } catch (e) { console.error(e.message); json(res, 500, { error: "Error interno" }); }
+    out(res, 404, { error: "No encontrado" });
+  } catch (e) { console.error(e.message); out(res, 500, { error: "Error interno" }); }
 }).listen(PORT, () => console.log("QvaAlerta en el puerto " + PORT));
 
-if (TG_TOKEN && QVAPAY_APP_ID && QVAPAY_APP_SECRET) require("./poller.js");
+if (TG_TOKEN && APP_ID && APP_SECRET) require("./poller.js");
