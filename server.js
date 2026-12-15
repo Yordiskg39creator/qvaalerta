@@ -2,7 +2,7 @@
 // Variables: QVAPAY_APP_ID, QVAPAY_APP_SECRET (solo aquí, nunca en el frontend). Opcional: TG_TOKEN.
 const http = require("http"), fs = require("fs"), crypto = require("crypto");
 const { QVAPAY_APP_ID: APP_ID, QVAPAY_APP_SECRET: APP_SECRET, TG_TOKEN, PORT = 3000 } = process.env;
-const PRICE = 3, DAYS = 30, DB = "premium.json";
+const PRICE = 3, DAYS = 30, DB = (process.env.DATA_DIR || ".") + "/premium.json";
 let db = { premium: {}, pending: {}, users: {} };
 try { db = Object.assign(db, JSON.parse(fs.readFileSync(DB, "utf8"))); } catch {}
 const save = () => { try { fs.writeFileSync(DB, JSON.stringify(db)); } catch (e) { console.error(e.message); } };
