@@ -31,7 +31,8 @@ const status = (uuid) => ({ uuid, username: db.users[uuid], premium: (db.premium
 
 const raw = (req) => new Promise((ok, no) => { let s = ""; req.on("data", (c) => { s += c; if (s.length > 1e5) { req.destroy(); no(new Error("grande")); } }); req.on("end", () => ok(s)); });
 const out = (res, code, o) => { res.writeHead(code, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
-const page = (t, p) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t}</title><body style="font:18px system-ui;max-width:420px;margin:15vh auto;padding:0 20px;text-align:center"><h1>${t}</h1><p>${p}</p><p><a href="/">Volver a QvaAlerta</a></p>`;
+const page = (t, p) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta 
+name="viewport" content="width=device-width,initial-scale=1"><title>${t}</title><body style="font:18px system-ui;max-width:420px;margin:15vh auto;padding:0 20px;text-align:center"><h1>${t}</h1><p>${p}</p><p><a href="/">Volver a QvaAlerta</a></p>`;
 const html = (res, b, c = 200) => { res.writeHead(c, { "Content-Type": "text/html; charset=utf-8" }); res.end(b); };
 
 http.createServer(async (req, res) => {
@@ -56,13 +57,13 @@ http.createServer(async (req, res) => {
     if (req.method === "POST" && path === "/api/orders") {
       const uuid = readToken(req); if (!uuid) return out(res, 401, { error: "Sesión inválida" });
       const remote_id = `prem-${uuid}-${Date.now()}`;
+      db.pending[remote_id] = { uuid }; save();   // antes de crear la factura: en Modo prueba el webhook llega al instante
       const r = await fetch("https://api.qvapay.com/v2/create_invoice", {
         method: "POST", headers: { "Content-Type": "application/json", "app-id": APP_ID, "app-secret": APP_SECRET },
         body: JSON.stringify({ amount: PRICE, description: "QvaAlerta Premium (30 días)", remote_id }),
       });
       const inv = await r.json().catch(() => ({}));
-      if (!r.ok || !inv.transaction_uuid) { console.error("create_invoice", r.status, JSON.stringify(inv).slice(0, 200)); return out(res, 502, { error: "No se pudo crear la factura" }); }
-      db.pending[remote_id] = { uuid }; save();
+      if (!r.ok || !inv.transaction_uuid) { delete db.pending[remote_id]; save(); console.error("create_invoice", r.status, JSON.stringify(inv).slice(0, 200)); return out(res, 502, { error: "No se pudo crear la factura" }); }
       return out(res, 200, { invoice_uuid: inv.transaction_uuid });
     }
     if (req.method === "POST" && path === "/qvapay/webhook") {   // única fuente de verdad del pago
